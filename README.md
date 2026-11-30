@@ -10,6 +10,7 @@ SIM Desk is a completed SMS gateway. The desk queues a text, the paired Android 
   <img alt="Next.js" src="https://img.shields.io/badge/Next.js-000?logo=nextdotjs&logoColor=fff">
   <img alt="SQLite" src="https://img.shields.io/badge/SQLite-000?logo=sqlite&logoColor=fff">
   <img alt="Android" src="https://img.shields.io/badge/Android-000?logo=android&logoColor=fff">
+  <a href="https://doi.org/10.5281/zenodo.24667413"><img alt="DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.24667413.svg"></a>
 </p>
 
 **Live:** https://simdesk.induswebagency.com. The desk stays up on the VPS. This computer can sleep. The phone has to stay on, because the SIM is in the phone. The public page asks for the operator key. Pair a handset from `docs/RUNBOOK.md`. The handset app is [android/sim-desk.apk](android/sim-desk.apk) and the [v0.1.0 release](https://github.com/mafzalkalwardev/sim-desk/releases/download/v0.1.0/sim-desk.apk).
