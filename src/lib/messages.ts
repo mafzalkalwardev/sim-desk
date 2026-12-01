@@ -1,8 +1,8 @@
 import { execFile } from "child_process";
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt, or } from "drizzle-orm";
 import { randomInt, randomUUID } from "crypto";
 import { devices, messages } from "../db/schema";
-import { getDb } from "../db/client";
+import { getDb, getSqlite } from "../db/client";
 import { fail, hashSecret, newToken, type Result } from "./auth";
 import { canonicalAddress, threadKey } from "./address";
 import { checkLine, checkRecipients } from "./phone";
@@ -10,8 +10,24 @@ import { checkLine, checkRecipients } from "./phone";
 const PAIRING_MS = 10 * 60 * 1000;
 const ONLINE_MS = 90 * 1000;
 const RATE_MS = 60 * 1000;
-const RATE_CAP = 10;
-const MATCH_MS = 10 * 60 * 1000;
+const MATCH_MS = 7 * 24 * 60 * 60 * 1000;
+const PENDING_BATCH = 50;
+
+function numberFromEnv(name: string, fallback: number) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+// Ten sends a minute by default. Benchmarks raise it with SIMDESK_RATE_CAP.
+function rateCap() {
+  return numberFromEnv("SIMDESK_RATE_CAP", 10);
+}
+
+// A handed-out text is not offered again until its lease ends, so a slow
+// sent report no longer causes a second send.
+function leaseMs() {
+  return numberFromEnv("SIMDESK_LEASE_MS", 60 * 1000);
+}
 
 const rank: Record<string, number> = {
   queued: 0,
@@ -219,8 +235,9 @@ export function queueMessages(input: {
     .from(messages)
     .where(and(eq(messages.direction, "out"), gt(messages.createdAt, since)))
     .all();
-  if (recent.length + recipients.data.length > RATE_CAP) {
-    return fail(429, "Rate cap is 10 sends per minute");
+  const cap = rateCap();
+  if (recent.length + recipients.data.length > cap) {
+    return fail(429, `Rate cap is ${cap} sends per minute`);
   }
   const now = Date.now();
   const created: MessageView[] = [];
@@ -235,6 +252,8 @@ export function queueMessages(input: {
       status: "queued",
       providerId: null,
       error: null,
+      leaseUntil: null,
+      attempts: 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -256,13 +275,32 @@ export function listMessages(): MessageView[] {
 
 export function pending(id: string, token: string): Result<MessageView[]> {
   if (!deviceByToken(id, token)) return fail(401, "Device token required");
-  const rows = getDb()
-    .select()
-    .from(messages)
-    .where(and(eq(messages.deviceId, id), eq(messages.status, "queued"), eq(messages.direction, "out")))
-    .all()
-    .map(toMessage);
-  return { ok: true, data: rows };
+  const db = getDb();
+  const claim = getSqlite().transaction(() => {
+    const now = Date.now();
+    const rows = db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.deviceId, id),
+          eq(messages.direction, "out"),
+          eq(messages.status, "queued"),
+          or(isNull(messages.leaseUntil), lt(messages.leaseUntil, now)),
+        ),
+      )
+      .orderBy(asc(messages.createdAt))
+      .limit(PENDING_BATCH)
+      .all();
+    for (const row of rows) {
+      db.update(messages)
+        .set({ leaseUntil: now + leaseMs(), attempts: (row.attempts ?? 0) + 1 })
+        .where(eq(messages.id, row.id))
+        .run();
+    }
+    return rows.map(toMessage);
+  });
+  return { ok: true, data: claim() };
 }
 
 export function report(
@@ -286,7 +324,7 @@ export function report(
   }
   const now = Date.now();
   db.update(messages)
-    .set({ status, error: status === "failed" ? error : null, updatedAt: now })
+    .set({ status, error: status === "failed" ? error : null, leaseUntil: null, updatedAt: now })
     .where(eq(messages.id, messageId))
     .run();
   const updated = db.select().from(messages).where(eq(messages.id, messageId)).get();
@@ -306,6 +344,7 @@ export function ingestInbox(id: string, token: string, rows: InboxRow[]): Result
   const db = getDb();
   let inserted = 0;
   const now = Date.now();
+  const ingest = getSqlite().transaction(() => {
   for (const row of rows) {
     if (!row.providerId || (row.direction !== "in" && row.direction !== "out")) continue;
     const existing = db.select().from(messages).where(eq(messages.providerId, row.providerId)).get();
@@ -322,9 +361,11 @@ export function ingestInbox(id: string, token: string, rows: InboxRow[]): Result
             eq(messages.deviceId, id),
             eq(messages.direction, "out"),
             eq(messages.body, row.body),
+            isNull(messages.providerId),
             gt(messages.createdAt, now - MATCH_MS),
           ),
         )
+        .orderBy(asc(messages.createdAt))
         .all();
       const match = recent.find((item) => threadKey(item.address) === key);
       if (match) {
@@ -342,12 +383,16 @@ export function ingestInbox(id: string, token: string, rows: InboxRow[]): Result
         status: row.direction === "in" ? "received" : "sent",
         providerId: row.providerId,
         error: null,
+        leaseUntil: null,
+        attempts: 0,
         createdAt: now,
         updatedAt: now,
       })
       .run();
     inserted += 1;
   }
+  });
+  ingest();
   return { ok: true, data: { inserted } };
 }
 

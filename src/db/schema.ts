@@ -24,6 +24,8 @@ export const messages = sqliteTable("messages", {
   status: text("status").notNull(),
   providerId: text("provider_id"),
   error: text("error"),
+  leaseUntil: integer("lease_until"),
+  attempts: integer("attempts").notNull().default(0),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
