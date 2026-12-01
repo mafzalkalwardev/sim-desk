@@ -33,6 +33,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS messages_provider
   ON messages(provider_id) WHERE provider_id IS NOT NULL;
 `;
 
+const INDEXES = `
+CREATE INDEX IF NOT EXISTS messages_queue ON messages(device_id, direction, status, created_at);
+CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at);
+`;
+
 let sqlite: Database.Database | null = null;
 let cached: BetterSQLite3Database<typeof schema> | null = null;
 let cachedPath = "";
@@ -55,9 +60,23 @@ export function getDb() {
   if (!columns.some((column) => column.name === "carrier")) {
     sqlite.exec("ALTER TABLE devices ADD COLUMN carrier text");
   }
+  const messageColumns = sqlite.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+  if (!messageColumns.some((column) => column.name === "lease_until")) {
+    sqlite.exec("ALTER TABLE messages ADD COLUMN lease_until integer");
+  }
+  if (!messageColumns.some((column) => column.name === "attempts")) {
+    sqlite.exec("ALTER TABLE messages ADD COLUMN attempts integer not null default 0");
+  }
+  sqlite.exec(INDEXES);
   cached = drizzle(sqlite, { schema });
   cachedPath = file;
   return cached;
+}
+
+export function getSqlite() {
+  getDb();
+  if (!sqlite) throw new Error("Database is not open");
+  return sqlite;
 }
 
 export function resetDb() {

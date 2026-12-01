@@ -8,12 +8,16 @@ import android.os.Build
 import android.telephony.SmsManager
 
 object SmsSender {
-    fun send(context: Context, id: String, address: String, body: String) {
+    // False when this phone already handed the text to the radio, or the
+    // journal write failed. A text is never given to the radio twice.
+    fun send(context: Context, id: String, address: String, body: String): Boolean {
+        if (Store.sendEntry(context, id) != null) return false
+        if (!Store.beginSend(context, id)) return false
         val sms = manager(context)
         val parts = sms.divideMessage(body)
         if (parts.size <= 1) {
             sms.sendTextMessage(address, null, body, statusIntent(context, id, "dev.simdesk.gateway.SMS_SENT"), statusIntent(context, id, "dev.simdesk.gateway.SMS_DELIVERED"))
-            return
+            return true
         }
         val sent = ArrayList<PendingIntent>()
         val delivered = ArrayList<PendingIntent>()
@@ -22,6 +26,7 @@ object SmsSender {
             delivered.add(statusIntent(context, "$id:d:$index", "dev.simdesk.gateway.SMS_DELIVERED", id))
         }
         sms.sendMultipartTextMessage(address, null, parts, sent, delivered)
+        return true
     }
 
     private fun statusIntent(context: Context, requestKey: String, action: String, messageId: String = requestKey): PendingIntent {

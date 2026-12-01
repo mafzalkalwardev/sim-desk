@@ -54,15 +54,63 @@ class GatewayService : Service() {
         } catch (_: Exception) {
         }
         try {
+            flushReports(client)
+        } catch (_: Exception) {
+        }
+        try {
             for (message in client.pending()) {
-                SmsSender.send(this, message.id, message.address, message.body)
+                try {
+                    if (!SmsSender.send(this, message.id, message.address, message.body)) {
+                        reportKnown(client, message.id)
+                    }
+                } catch (_: Exception) {
+                }
             }
         } catch (_: Exception) {
         }
         try {
-            val rows = InboxReader.readNew(this)
-            if (rows.length() > 0) client.inbox(rows)
+            syncInbox(client)
         } catch (_: Exception) {
+        }
+    }
+
+    // Sends results whose first report was lost, so the desk catches up
+    // as soon as the network is back instead of waiting for the lease.
+    private fun flushReports(client: DeskClient) {
+        for ((id, entry) in Store.unreported(this, 50)) {
+            client.report(id, entry.state, if (entry.state == "failed") "carrier result" else null)
+            Store.markReported(this, id)
+        }
+    }
+
+    // The desk offered a text this phone already sent. Tell it what the
+    // phone knows instead of sending again.
+    private fun reportKnown(client: DeskClient, id: String) {
+        val entry = Store.sendEntry(this, id) ?: return
+        when (entry.state) {
+            "sent", "delivered" -> {
+                client.report(id, entry.state, null)
+                Store.markReported(this, id)
+            }
+            "failed" -> {
+                client.report(id, "failed", "carrier result")
+                Store.markReported(this, id)
+            }
+            else -> if (System.currentTimeMillis() - entry.atMs > STUCK_MS) {
+                client.report(id, "failed", "send interrupted, outcome unknown")
+            }
+        }
+    }
+
+    // Uploads new provider rows a page at a time and moves the cursor only
+    // after the desk accepted each page, so a network drop loses nothing.
+    private fun syncInbox(client: DeskClient) {
+        repeat(MAX_PAGES) {
+            val batch = InboxReader.readNew(this, PAGE)
+            if (batch.scanned == 0) return
+            if (batch.rows.length() > 0) client.inbox(batch.rows)
+            Store.setLastProviderId(this, batch.max)
+            if (batch.scanned < PAGE) return
         }
     }
 
@@ -87,6 +135,9 @@ class GatewayService : Service() {
 
     companion object {
         private const val NOTICE_ID = 7
+        private const val PAGE = 200
+        private const val MAX_PAGES = 5
+        private const val STUCK_MS = 10L * 60 * 1000
         private const val CHANNEL = "gateway"
 
         fun start(context: Context) {

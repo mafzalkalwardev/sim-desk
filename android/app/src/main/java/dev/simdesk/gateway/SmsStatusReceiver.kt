@@ -13,9 +13,11 @@ class SmsStatusReceiver : BroadcastReceiver() {
             else -> if (ok) "sent" else "failed"
         }
         val error = if (status == "failed") "carrier result $resultCode" else null
+        Store.setSendState(context, id, status)
         Thread {
             try {
                 DeskClient.from(context)?.report(id, status, error)
+                Store.markReported(context, id)
             } catch (_: Exception) {
             }
         }.start()
